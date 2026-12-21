@@ -44,6 +44,14 @@
   .spon .k { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; } .spon .v { font-weight:800; color:var(--gold2); }
   footer { margin-top:28px; color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:10px; }
   .empty { padding:30px 0; text-align:center; color:var(--muted); }
+  .empty-card { margin:24px 0; padding:24px 18px; border-radius:12px; background:var(--panel); border:1px solid var(--line); text-align:center; }
+  .empty-card h1 { margin:0 0 4px; color:var(--gold2); }
+  .track-head { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px 12px; margin-top:12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
+  .track-head .tname { font-size:18px; font-weight:800; color:var(--gold2); }
+  .track-head .ttown { font-size:14px; color:var(--muted); }
+  .nights { display:flex; align-items:center; gap:8px; margin:10px 0 4px; }
+  .nights label { font-size:13px; color:var(--muted); font-weight:700; text-transform:uppercase; letter-spacing:.05em; white-space:nowrap; }
+  .nights select { flex:1; max-width:100%; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:7px 10px; font:inherit; font-size:14px; }
 </style>
 </head>
 <body>
@@ -58,8 +66,10 @@
   var app = document.getElementById("app");
   if (!window.supabase) { app.innerHTML = '<div class="empty">Could not load. Check your connection and refresh.</div>'; return; }
   var sb = window.supabase.createClient(SUPABASE_URL, ANON_KEY, { auth: { persistSession: false } });
-  var slug = new URLSearchParams(location.search).get("e");
-  var S = { event: null, classes: [], snaps: {}, cls: null, heat: {}, view: "total", conn: "connecting", updated: null, channel: null };
+  var params = new URLSearchParams(location.search);
+  var trackSlug = (params.get("t") || "").trim().toLowerCase() || null;
+  var slug = params.get("e");
+  var S = { track: null, trackMissing: false, trackEvents: [], selectedEventId: null, event: null, classes: [], snaps: {}, cls: null, heat: {}, view: "total", conn: "connecting", updated: null, channel: null, trackChannel: null };
 
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function ord(n) { var s = ["th", "st", "nd", "rd"], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
@@ -75,15 +85,40 @@
     return '<div class="tabs" data-tabs="' + id + '">' + opts.map(function (o) { return '<button data-v="' + esc(o[0]) + '"' + (o[0] === sel ? ' class="sel"' : "") + ">" + esc(o[1]) + "</button>"; }).join("") + "</div>";
   }
 
+  function fmtDate(d) {
+    if (!d) return "";
+    return new Date(d + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+  }
+
   function render() {
+    if (trackSlug && S.trackMissing) {
+      app.innerHTML = header() + '<div class="empty-card"><h1>Track not found</h1><p class="note">No registered track matches <b>?t=' + esc(trackSlug) + '</b>. Check the link and try again.</p></div>' + footer();
+      return;
+    }
     var e = S.event;
+    if (trackSlug && S.track && !e) {
+      app.innerHTML = header() + '<div class="empty-card"><h1>' + esc(S.track.name) + "</h1>" +
+        (S.track.town ? '<div class="sub">' + esc(S.track.town) + "</div>" : "") +
+        '<p class="note" style="margin-top:12px">Live racing will appear here once the track starts scoring tonight&#39;s show.</p></div>' + footer();
+      return;
+    }
     if (!e) { app.innerHTML = header() + '<div class="empty">No live event right now. Check back on race night.</div>' + footer(); return; }
     var cls = S.classes.slice().sort(function (a, b) { return a.sort - b.sort; });
     if (!S.cls || !cls.some(function (c) { return c.class_key === S.cls; })) S.cls = cls.length ? cls[0].class_key : null;
     var st = snap("", "status") || {}, sp = snap("", "sponsors") || {};
     var h = header();
+    if (S.track) {
+      h += '<div class="track-head"><div class="tname">' + esc(S.track.name) + "</div>" + (S.track.town ? '<div class="ttown">' + esc(S.track.town) + "</div>" : "") + "</div>";
+      if (S.trackEvents.length > 1) {
+        h += '<div class="nights"><label for="nightSel">Night</label><select id="nightSel">' + S.trackEvents.map(function (ev, idx) {
+          var lbl = (ev.event_date ? fmtDate(ev.event_date) + " — " : "") + ev.name + (idx === 0 ? " (Latest)" : "");
+          return '<option value="' + esc(ev.id) + '"' + (ev.id === e.id ? " selected" : "") + ">" + esc(lbl) + "</option>";
+        }).join("") + "</select></div>";
+      }
+    }
     h += "<h1>" + esc(e.name) + (e.demo ? '<span class="tag">Demo &middot; sample data</span>' : "") + "</h1>";
-    var meta = [e.track, e.event_date ? new Date(e.event_date + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) : ""].filter(Boolean);
+    var trackLabel = S.track ? "" : e.track;
+    var meta = [trackLabel, fmtDate(e.event_date)].filter(Boolean);
     if (meta.length) h += '<div class="sub">' + esc(meta.join(" \u00b7 ")) + "</div>";
     if (st.lead || st.text || st.note) h += '<div class="banner"><b>' + esc(st.lead || "") + "</b>" + esc(st.text || "") + (st.note ? '<div class="note">' + esc(st.note) + "</div>" : "") + "</div>";
     h += '<div class="motto">Speed gets you in. Passing gets you to the front.</div>';
@@ -221,16 +256,42 @@
     if (t === "cls") S.cls = v; else if (t === "heat") S.heat[S.cls] = Number(v); else if (t === "view") S.view = v;
     render();
   });
+  app.addEventListener("change", function (ev) {
+    if (ev.target && ev.target.id === "nightSel") {
+      S.selectedEventId = ev.target.value;
+      S.cls = null; S.heat = {};
+      start();
+    }
+  });
 
   function putSnap(r) { (S.snaps[r.class_key] = S.snaps[r.class_key] || {})[r.portion] = r.data; }
 
   async function loadAll() {
-    var q = sb.from("events").select("id,slug,name,track,event_date,demo,updated_at").eq("published", true);
-    q = slug ? q.eq("slug", slug) : q.order("updated_at", { ascending: false });
-    var er = await q.limit(1);
-    if (er.error) throw er.error;
-    var ev = er.data && er.data[0];
-    if (!ev) { S.event = null; render(); return null; }
+    var ev = null;
+    if (trackSlug) {
+      var trRes = await sb.from("tracks").select("id,slug,name,town").eq("slug", trackSlug).limit(1);
+      if (trRes.error) throw trRes.error;
+      var tr = trRes.data && trRes.data[0];
+      if (!tr) { S.track = null; S.trackMissing = true; S.trackEvents = []; S.event = null; render(); return null; }
+      S.track = tr; S.trackMissing = false;
+      document.title = tr.name + " · Fast Pass Live";
+      var evRes = await sb.from("events").select("id,slug,name,track,event_date,demo,updated_at")
+        .eq("track_id", tr.id).eq("published", true)
+        .order("event_date", { ascending: false, nullsFirst: false })
+        .order("updated_at", { ascending: false }).limit(50);
+      if (evRes.error) throw evRes.error;
+      S.trackEvents = evRes.data || [];
+      if (!S.trackEvents.length) { S.event = null; S.classes = []; S.snaps = {}; render(); return null; }
+      ev = (S.selectedEventId && S.trackEvents.filter(function (x) { return x.id === S.selectedEventId; })[0]) || S.trackEvents[0];
+      S.selectedEventId = ev.id;
+    } else {
+      var q = sb.from("events").select("id,slug,name,track,event_date,demo,updated_at").eq("published", true);
+      q = slug ? q.eq("slug", slug) : q.order("updated_at", { ascending: false });
+      var er = await q.limit(1);
+      if (er.error) throw er.error;
+      ev = er.data && er.data[0];
+      if (!ev) { S.event = null; render(); return null; }
+    }
     var r = await Promise.all([
       sb.from("classes").select("class_key,name,sort,info").eq("event_id", ev.id),
       sb.from("snapshots").select("class_key,portion,data,updated_at").eq("event_id", ev.id)]);
@@ -241,6 +302,16 @@
     S.updated = last ? new Date(last) : null;
     render();
     return ev;
+  }
+
+  function subscribeTrack(tr) {
+    if (S.trackChannel) { sb.removeChannel(S.trackChannel); S.trackChannel = null; }
+    S.trackChannel = sb.channel("fp-track-" + tr.id)
+      .on("postgres_changes", { event: "*", schema: "public", table: "events", filter: "track_id=eq." + tr.id }, function () {
+        var hadEvent = !!S.event;
+        loadAll().then(function (ev) { if (!hadEvent && ev) subscribe(ev); }).catch(function () {});
+      })
+      .subscribe();
   }
 
   function subscribe(ev) {
@@ -266,15 +337,20 @@
   async function start() {
     try {
       var ev = await loadAll();
+      if (S.track && !S.trackChannel) subscribeTrack(S.track);
       if (ev) subscribe(ev); else { S.conn = "live"; render(); }
     } catch (e) {
       S.conn = "down"; render();
       setTimeout(start, 10000);
     }
   }
-  // Phones pause background tabs: refresh when the page comes back, and every minute as a safety net.
+  // Phones pause background tabs: refresh when the page comes back, and poll as a safety net.
   document.addEventListener("visibilitychange", function () { if (!document.hidden) start(); });
-  setInterval(function () { if (!document.hidden && S.event) loadAll().catch(function () {}); }, 60000);
+  setInterval(function () {
+    if (document.hidden) return;
+    if (S.event) loadAll().catch(function () {});
+    else if (trackSlug && S.track) start();
+  }, 15000);
   window.__fp = S;
   start();
 })();
